@@ -665,10 +665,6 @@ plot_cv_maps <- function(cv_df, model_name, out_dir = "model_outputs") {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   if (!all(c("x", "y", "observed", "predicted", "error") %in% names(cv_df))) return(invisible(NULL))
 
-  # Build interpolation grid constrained by study-area extent
-  grid_sf <- build_prediction_grid(study_area, n_cells = 140)
-  pts_sf <- st_as_sf(cv_df, coords = c("x", "y"), remove = FALSE, crs = st_crs(study_area))
-
   bb <- st_bbox(study_area)
   template <- terra::rast(
     xmin = bb["xmin"], xmax = bb["xmax"], ymin = bb["ymin"], ymax = bb["ymax"],
@@ -677,12 +673,26 @@ plot_cv_maps <- function(cv_df, model_name, out_dir = "model_outputs") {
   terra::values(template) <- 1
   template <- terra::mask(template, terra::vect(study_area))
 
-  # IDW interpolation for each map layer
+  # Robustly align point CRS with study-area CRS:
+  # if coordinates look like lon/lat and study area is projected, transform from EPSG:4326.
+  looks_lonlat <- max(abs(cv_df$x), na.rm = TRUE) <= 180 && max(abs(cv_df$y), na.rm = TRUE) <= 90
+  area_is_projected <- !sf::st_is_longlat(study_area)
+  pts_crs <- if (looks_lonlat && area_is_projected) 4326 else st_crs(study_area)
+  pts_sf <- st_as_sf(cv_df, coords = c("x", "y"), remove = FALSE, crs = pts_crs)
+  if (sf::st_crs(pts_sf) != sf::st_crs(study_area)) {
+    pts_sf <- sf::st_transform(pts_sf, sf::st_crs(study_area))
+  }
+
+  # Build interpolation targets from template cells inside study area
+  grid_pts <- terra::as.points(template, values = FALSE, na.rm = TRUE)
+  grid_sf <- sf::st_as_sf(grid_pts)
+
+  # IDW interpolation for each map layer, then map predictions back to raster template
   interp_to_raster <- function(var_name) {
     idw_sf <- gstat::idw(as.formula(paste0(var_name, " ~ 1")), locations = pts_sf, newdata = grid_sf, idp = 2.0)
     xy <- st_coordinates(idw_sf)
     xyz <- data.frame(x = xy[, 1], y = xy[, 2], z = idw_sf$var1.pred)
-    r <- terra::rasterize(xyz[, c("x", "y")], template, field = xyz$z)
+    r <- terra::rasterize(xyz[, c("x", "y")], template, field = xyz$z, fun = "mean")
     terra::focal(r, w = matrix(1, 3, 3), fun = mean, na.policy = "omit")
   }
 
