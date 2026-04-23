@@ -57,6 +57,8 @@ raster_predictor_paths <- c(
 predictor_rasters <- NULL
 if (use_raster_predictors) {
   predictor_rasters <- lapply(raster_predictor_paths, terra::rast)
+} else {
+  stop("This workflow is configured to use raster predictors. Set `use_raster_predictors <- TRUE`.")
 }
 
 # Standardize names to lower case to make downstream logic robust to capitalization
@@ -628,8 +630,8 @@ plot_correlation_matrix <- function(df, predictors, file_path) {
 plot_cv_outputs <- function(cv_df, model_name, out_dir = "model_outputs") {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-  xlab_std <- "Observed cumulative N2O"
-  ylab_std <- "Predicted cumulative N2O"
+  xlab_std <- expression("Observed cumulative N"[2]*"O ("*kg~N~ha^-1*")")
+  ylab_std <- expression("Predicted cumulative N"[2]*"O ("*kg~N~ha^-1*")")
   title_prefix <- paste("LOOCV diagnostics:", gsub("_", " ", model_name))
 
   # Observed vs predicted
@@ -655,7 +657,8 @@ plot_cv_outputs <- function(cv_df, model_name, out_dir = "model_outputs") {
   # Error distribution
   png(file.path(out_dir, paste0("error_histogram_", model_name, ".png")), width = 1000, height = 800, res = 130)
   hist(cv_df$error, breaks = 20, col = "grey70", border = "white",
-       main = paste(title_prefix, "\nPrediction error distribution"), xlab = "Error = Observed - Predicted")
+       main = paste(title_prefix, "\nPrediction error distribution"),
+       xlab = expression("Error ("*kg~N~ha^-1*") = Observed - Predicted"))
   abline(v = 0, col = "red", lwd = 2, lty = 2)
   legend("topright", legend = c("Zero error"), lty = 2, col = "red", bty = "n")
   dev.off()
@@ -710,16 +713,21 @@ plot_cv_maps <- function(cv_df, model_name, out_dir = "model_outputs") {
   par(mfrow = c(1, 3), mar = c(4, 4, 3, 5))
 
   terra::plot(obs_r, main = paste("Observed surface (IDW) -", model_name),
-              xlab = "X coordinate", ylab = "Y coordinate", col = hcl.colors(50, "YlOrRd"))
+              xlab = "X coordinate (m)", ylab = "Y coordinate (m)",
+              col = hcl.colors(50, "YlOrRd"),
+              plg = list(title = expression(kg~N~ha^-1)))
   plot(st_geometry(study_area), add = TRUE, border = "black", lwd = 1)
 
   terra::plot(pred_r, main = paste("Predicted surface (IDW) -", model_name),
-              xlab = "X coordinate", ylab = "Y coordinate", col = hcl.colors(50, "YlGnBu"))
+              xlab = "X coordinate (m)", ylab = "Y coordinate (m)",
+              col = hcl.colors(50, "YlGnBu"),
+              plg = list(title = expression(kg~N~ha^-1)))
   plot(st_geometry(study_area), add = TRUE, border = "black", lwd = 1)
 
   terra::plot(err_r, main = paste("Error surface (IDW) -", model_name),
-              xlab = "X coordinate", ylab = "Y coordinate",
-              col = colorRampPalette(c("navy", "white", "firebrick"))(50))
+              xlab = "X coordinate (m)", ylab = "Y coordinate (m)",
+              col = colorRampPalette(c("navy", "white", "firebrick"))(50),
+              plg = list(title = expression(kg~N~ha^-1)))
   plot(st_geometry(study_area), add = TRUE, border = "black", lwd = 1)
 }
 
@@ -820,6 +828,10 @@ predict_surfaces_on_extent <- function(regular_df, informed_df, final_predictors
     miss <- is.na(rf_grid_x[[nm]])
     if (any(miss)) rf_grid_x[[nm]][miss] <- med
   }
+  if (anyNA(rf_grid_x)) {
+    bad_cols <- names(which(colSums(is.na(rf_grid_x)) > 0))
+    stop(sprintf("RF prediction grid still contains NA after imputation in columns: %s", paste(bad_cols, collapse = ", ")))
+  }
   grid_cov$rf_pred <- as.numeric(predict(rf_fit, newdata = rf_grid_x))
   v_fit_rfk <- optimize_variogram_model(informed_rf_sf, formula_obj = resid ~ 1)
   rfk_resid <- krige(resid ~ 1, informed_rf_sf, grid_cov, model = v_fit_rfk)
@@ -828,8 +840,8 @@ predict_surfaces_on_extent <- function(regular_df, informed_df, final_predictors
   # Build continuous raster surfaces and standardized map figure
   grid_xy <- st_coordinates(grid_cov)
   if (use_raster_predictors) {
+    # Use full raster extent from predictor rasters for prediction outputs
     template <- predictor_rasters[[1]]
-    template <- terra::mask(terra::crop(template, terra::vect(study_area)), terra::vect(study_area))
   } else {
     bb <- st_bbox(study_area)
     template <- terra::rast(
@@ -865,13 +877,17 @@ predict_surfaces_on_extent <- function(regular_df, informed_df, final_predictors
     dev.off()
   }, add = TRUE)
   par(mfrow = c(2, 2), mar = c(4, 4, 3, 5))
-  terra::plot(ok_r, main = "Cumulative N2O prediction surface - OK", xlab = "X coordinate", ylab = "Y coordinate", col = hcl.colors(50, "YlOrRd"))
+  terra::plot(ok_r, main = "Cumulative N2O prediction surface - OK", xlab = "X coordinate (m)", ylab = "Y coordinate (m)",
+              col = hcl.colors(50, "YlOrRd"), plg = list(title = expression(kg~N~ha^-1)))
   plot(st_geometry(study_area), add = TRUE, border = "black", lwd = 1)
-  terra::plot(lm_r, main = "Cumulative N2O prediction surface - LM", xlab = "X coordinate", ylab = "Y coordinate", col = hcl.colors(50, "YlGnBu"))
+  terra::plot(lm_r, main = "Cumulative N2O prediction surface - LM", xlab = "X coordinate (m)", ylab = "Y coordinate (m)",
+              col = hcl.colors(50, "YlGnBu"), plg = list(title = expression(kg~N~ha^-1)))
   plot(st_geometry(study_area), add = TRUE, border = "black", lwd = 1)
-  terra::plot(rk_r, main = "Cumulative N2O prediction surface - RK", xlab = "X coordinate", ylab = "Y coordinate", col = hcl.colors(50, "Plasma"))
+  terra::plot(rk_r, main = "Cumulative N2O prediction surface - RK", xlab = "X coordinate (m)", ylab = "Y coordinate (m)",
+              col = hcl.colors(50, "Plasma"), plg = list(title = expression(kg~N~ha^-1)))
   plot(st_geometry(study_area), add = TRUE, border = "black", lwd = 1)
-  terra::plot(rfk_r, main = "Cumulative N2O prediction surface - RFK", xlab = "X coordinate", ylab = "Y coordinate", col = hcl.colors(50, "Viridis"))
+  terra::plot(rfk_r, main = "Cumulative N2O prediction surface - RFK", xlab = "X coordinate (m)", ylab = "Y coordinate (m)",
+              col = hcl.colors(50, "Viridis"), plg = list(title = expression(kg~N~ha^-1)))
   plot(st_geometry(study_area), add = TRUE, border = "black", lwd = 1)
 
   terra::writeRaster(ok_r, file.path(out_dir, "cum_n2o_ok_extent.tif"), overwrite = TRUE)
