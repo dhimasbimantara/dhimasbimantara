@@ -782,6 +782,14 @@ predict_surfaces_on_extent <- function(regular_df, informed_df, final_predictors
   lm_fit <- lm(lm_formula, data = informed_df)
   grid_cov_df <- as.data.frame(sf::st_drop_geometry(grid_cov))
   grid_cov_df <- grid_cov_df[, final_predictors, drop = FALSE]
+  # Impute missing grid predictors using training medians
+  pred_medians <- vapply(informed_df[, final_predictors, drop = FALSE], function(x) median(x, na.rm = TRUE), numeric(1))
+  for (nm in final_predictors) {
+    med <- pred_medians[[nm]]
+    if (!is.finite(med)) med <- 0
+    miss <- is.na(grid_cov_df[[nm]])
+    if (any(miss)) grid_cov_df[[nm]][miss] <- med
+  }
   grid_cov$lm_pred <- as.numeric(predict(lm_fit, newdata = grid_cov_df))
 
   # RK surface (LM + kriged residuals)
@@ -805,6 +813,13 @@ predict_surfaces_on_extent <- function(regular_df, informed_df, final_predictors
   rf_grid_x <- as.data.frame(sf::st_drop_geometry(grid_cov))
   rf_grid_x <- rf_grid_x[, final_predictors, drop = FALSE]
   rf_grid_x[] <- lapply(rf_grid_x, function(x) if (is.factor(x)) x else as.numeric(x))
+  # Random forest does not accept NA in newdata: median-impute from training set
+  for (nm in final_predictors) {
+    med <- pred_medians[[nm]]
+    if (!is.finite(med)) med <- 0
+    miss <- is.na(rf_grid_x[[nm]])
+    if (any(miss)) rf_grid_x[[nm]][miss] <- med
+  }
   grid_cov$rf_pred <- as.numeric(predict(rf_fit, newdata = rf_grid_x))
   v_fit_rfk <- optimize_variogram_model(informed_rf_sf, formula_obj = resid ~ 1)
   rfk_resid <- krige(resid ~ 1, informed_rf_sf, grid_cov, model = v_fit_rfk)
